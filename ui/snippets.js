@@ -1,7 +1,7 @@
 import { setupSnippetSort } from './snippet-sort';
 export function setupSnippets({paste,execute,save,confirm,report}) {
   const panel = document.createElement('aside'); panel.id = 'snippets'; panel.hidden = true;
-  panel.innerHTML = '<div class="panel-title"><span>常用代码</span><button id="snippets-close" title="关闭代码面板">×</button></div><button id="snippet-add">＋ 新增代码块</button><div id="snippet-list"></div>';
+  panel.innerHTML = '<div class="panel-title"><span>常用代码</span><button id="snippet-add">＋ 新增代码块</button><button id="snippets-close" title="关闭代码面板">×</button></div><div id="snippet-list"></div>';
   document.querySelector('.workspace-body').append(panel);
   const dialog = document.createElement('dialog'); dialog.id = 'snippet-dialog';
   dialog.innerHTML = '<form id="snippet-form"><div class="dialog-heading"><h2>代码块</h2><button type="button" id="snippet-cancel">×</button></div><label>代码<textarea id="snippet-code" required maxlength="100000" spellcheck="false" rows="10"></textarea></label><div class="dialog-actions"><button type="submit" class="primary">保存</button></div></form>';

@@ -9,6 +9,7 @@ import './style.css';
 import { setupPanelResize } from './panel-resize';
 import { setupSnippets } from './snippets';
 import { setupDownloadQueue } from './download-queue';
+import { setupFileSelection } from './file-selection';
 import { setupFileFilter } from './file-filter';
 import { setupUpdates } from './updates';
 import { setupRemoteEdits } from './remote-edits';
@@ -17,14 +18,18 @@ const $ = id => document.getElementById(id);
 const bridge = window.chrome?.webview;
 const pending = new Map();
 let sequence = 0;
-function call(action, args = {}) {
+function call(action, args = {}, files) {
   if (!bridge) return Promise.reject(new Error('请在 Terminal 桌面应用中打开。'));
   const request = String(++sequence);
   return new Promise((resolve, reject) => {
-    const transfer = action === 'sftp' && ['download','upload'].includes(args.op);
+    const transfer = action === 'sftp' && ['download','upload','dragDownload','chooseDownloadFolder'].includes(args.op);
     const timer = transfer ? null : setTimeout(() => { pending.delete(request); reject(new Error('操作超时，请检查连接状态。')); }, 300000);
     pending.set(request, {resolve, reject, timer});
-    bridge.postMessage({action, request, ...args});
+    const message = {action, request, ...args};
+    try {
+      if (files) bridge.postMessageWithAdditionalObjects(message, files);
+      else bridge.postMessage(message);
+    } catch (error) { clearTimeout(timer); pending.delete(request); reject(error); }
   });
 }
 function notify(action, args = {}) { bridge?.postMessage({action, ...args}); }
@@ -475,6 +480,11 @@ function showFileActions(actions, id, row, x, y) {
   menu.firstElementChild.focus();
 }
 function openFileMenu(entry, id, row, x, y) {
+  selection.context(entry);
+  if (selection.count() > 1) {
+    showFileActions([['下载所选（'+selection.count()+'）',selection.download]],id,row,x,y);
+    return;
+  }
   const actions=[];const add=(label,action)=>actions.push([label,action]);
   add(entry.directory ? '打开文件夹' : '下载 / 续传', () => entry.directory ? loadFiles(entry.path) : fileAction('download',{path:entry.path}));
   if(!entry.directory)add('本地编辑',()=>fileAction('edit',{path:entry.path}));
@@ -487,14 +497,22 @@ $('file-menu').onkeydown = e => {
   e.preventDefault(); const buttons = [...$('file-menu').children], index = buttons.indexOf(document.activeElement);
   buttons[e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length-1 : (index+(e.key === 'ArrowDown' ? 1 : buttons.length-1))%buttons.length]?.focus();
 };
+const selection = setupFileSelection({
+  current: fileCurrent,
+  directory: () => filePath,
+  call, report,
+  enqueue: (session,args) => downloadQueue.enqueue(session,args),
+  upload: files => fileAction('upload',{path:filePath},files)
+});
 const fileFilter = setupFileFilter(entries => {
   const id=fileSession?.id; $('file-list').replaceChildren();
+  selection.list(id,filePath,entries);
     for (const entry of entries) {
       const row = document.createElement('div'); row.className = 'file-row';
       const open = document.createElement('button'); open.className = 'file-open'; open.title = entry.path;
       const icon = document.createElement('span'); icon.textContent = entry.directory ? '▱' : '≡';
       const name = document.createElement('b'); name.textContent = entry.name; open.append(icon,name);
-      open.onclick = () => entry.directory ? loadFiles(entry.path) : fileAction('download',{path:entry.path});
+      selection.bind(row,open,entry,() => entry.directory ? loadFiles(entry.path) : fileAction('download',{path:entry.path}));
       const size = document.createElement('small'); size.textContent = entry.directory ? '' : formatSize(entry.size);
       const rename = document.createElement('button'); rename.className = 'file-rename'; rename.textContent = '⋯'; rename.title = '文件操作'; rename.setAttribute('aria-haspopup','menu');
       rename.onclick = () => openFileMenu(entry,id,row);
@@ -517,7 +535,7 @@ async function loadFiles(path,s=fileCurrent()) {
   finally{if(epoch===s.fileEpoch)s.fileLoading=false;renderTransfer();}
 }
 function validFileName(name) { if (!name || name === '.' || name === '..' || /[/\\\x00]/.test(name)) { toast('名称不能包含路径分隔符'); return false; } return true; }
-async function fileAction(op,args) {
+async function fileAction(op,args,files) {
   const s = fileCurrent(), id = s?.id;
   if (!s || s.state !== 'connected') return;
   if(op==='download')return downloadQueue.enqueue(s,args);
@@ -530,7 +548,7 @@ async function fileAction(op,args) {
   const attached=()=>sessions.get(id)===s && (!isTransfer || s.transfer===transfer && s.transfer.attempt===transferId);
   renderTransfer();
   try {
-    const result = await call('sftp',{id,op,...args,...(transferId?{transferId}:{})});
+    const result = await call('sftp',{id,op,...args,...(transferId?{transferId}:{}),...(files?{dropped:true}:{})},files);
     if(!attached())return;
     if (result?.cancelled) s.transfer = previous;
     else if (result?.paused) s.transfer.state = 'paused';

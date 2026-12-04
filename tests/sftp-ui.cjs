@@ -23,12 +23,24 @@ const path = require('node:path');
       window.chrome = window.chrome || {};
       window.chrome.webview = {
         addEventListener:(_,fn) => listeners.push(fn),
+        postMessageWithAdditionalObjects(m,files) {
+          testBridge.dropNames = files.map(f=>f.name);
+          this.postMessage(m);
+        },
         postMessage:m => {
           testBridge.calls.push(m);
           const reply = result => queueMicrotask(() => testBridge.emit({request:m.request,ok:true,result}));
           if (m.action === 'load') reply({profiles:[],fontSize:14,sftpWidth:Number(sessionStorage.getItem('sftpWidth') || 440)});
           else if (m.action === 'save') { sessionStorage.setItem('sftpWidth',m.sftpWidth); reply(null); }
-          else if (m.action === 'sftp' && m.op === 'list') reply({path:'/home/test',entries:[{name:'sample.bin',path:'/home/test/sample.bin',size:1048576,directory:false},{name:'folder',path:'/home/test/folder',directory:true}]});
+          else if (m.op==='dragDownload') testBridge.dropRequest=m;
+          else if (m.action==='cancelFileDrag') { testBridge.emit({request:testBridge.dropRequest.request,ok:true,result:null}); reply(null); }
+          else if (m.op==='chooseDownloadFolder') reply(m.paths.map(path=>'C:/batch/'+path.split('/').at(-1)));
+          else if (m.action === 'sftp' && m.op === 'list') reply({path:'/home/test',entries:[
+            {name:'sample.bin',path:'/home/test/sample.bin',size:1048576,directory:false},
+            {name:'folder',path:'/home/test/folder',directory:true},
+            {name:'middle.txt',path:'/home/test/middle.txt',size:16,directory:false},
+            {name:'last.txt',path:'/home/test/last.txt',size:16,directory:false}
+          ]});
           else if (m.action === 'sftp' && m.op === 'prepareDownload') reply({destination:m.destination||'C:/fixture/'+m.path.split('/').at(-1),overwrite:'yes'});
           else if (m.action === 'sftp' && m.op === 'download') { testBridge.download=m; testBridge.emit({type:'transfer',id:m.id,done:262144,total:1048576}); }
           else if (m.action === 'sftp' && m.op === 'upload') testBridge.upload=m;
@@ -121,6 +133,57 @@ const path = require('node:path');
     await page.keyboard.press('Shift+ArrowRight');
     await expect(resizer).toHaveAttribute('aria-valuenow','480');
     const file = page.locator('.file-row').filter({hasText:'sample.bin'});
+    const folderRow = page.locator('.file-row').filter({hasText:'folder'}).locator('.file-open');
+    await folderRow.click();
+    expect(await page.evaluate(()=>testBridge.calls.filter(m=>m.op==='list').at(-1).path)).toBe('/home/test/folder');
+    await file.locator('.file-open').click({modifiers:['Control']});
+    const selectedNames = page.locator('.file-selected .file-open b');
+    const lastFile = page.locator('.file-open').filter({hasText:'last.txt'});
+    await lastFile.click({modifiers:['Shift']});
+    await expect(selectedNames).toHaveText(['last.txt']);
+    const listsBeforeRange = await page.evaluate(()=>testBridge.calls.filter(m=>m.op==='list').length);
+    await folderRow.click();
+    await expect(selectedNames).toHaveText(['folder','middle.txt','last.txt']);
+    expect(await page.evaluate(()=>testBridge.calls.filter(m=>m.op==='list').length)).toBe(listsBeforeRange);
+    await file.locator('.file-open').click({modifiers:['Shift']});
+    await expect(selectedNames).toHaveText(['sample.bin']);
+    await folderRow.click({modifiers:['Shift']});
+    await expect(selectedNames).toHaveText(['sample.bin','folder']);
+    await folderRow.hover();await page.mouse.down();await page.clock.fastForward(350);
+    await expect(page.locator('.drag-armed')).toHaveCount(1);
+    await page.mouse.up();
+    expect(await page.evaluate(()=>testBridge.calls.filter(m=>m.op==='dragDownload').length)).toBe(0);
+    await folderRow.hover();await page.mouse.down();await page.clock.fastForward(350);
+    const bounds = await folderRow.boundingBox();
+    await page.mouse.move(bounds.x+10,bounds.y+10);await page.mouse.up();
+    expect(await page.evaluate(()=>testBridge.dropRequest.paths)).toEqual(['/home/test/sample.bin','/home/test/folder']);
+    await folderRow.focus(); await page.keyboard.press('Escape');
+    await expect(page.locator('.drag-out')).toHaveCount(0);
+    expect(await page.evaluate(()=>testBridge.calls.filter(m=>m.op==='prepareDownload').length)).toBe(0);
+    await folderRow.hover();await page.mouse.down();await page.clock.fastForward(350);
+    await page.mouse.move(bounds.x+10,bounds.y+10);await page.mouse.up();
+    await page.evaluate(()=>testBridge.emit({request:testBridge.dropRequest.request,ok:true,
+      result:testBridge.dropRequest.paths.map(path=>'C:/drop/'+path.split('/').at(-1))}));
+    for (const name of ['sample.bin','folder']) {
+      await expect.poll(()=>page.evaluate(()=>testBridge.download.destination)).toBe('C:/drop/'+name);
+      await page.evaluate(()=>testBridge.emit({request:testBridge.download.request,ok:true,result:{success:true}}));
+    }
+    await page.locator('#download-selected').click();
+    await expect.poll(()=>page.evaluate(()=>testBridge.download.destination)).toBe('C:/batch/sample.bin');
+    await page.evaluate(()=>testBridge.emit({request:testBridge.download.request,ok:true,result:{success:true}}));
+    await expect.poll(()=>page.evaluate(()=>testBridge.download.destination)).toBe('C:/batch/folder');
+    await page.evaluate(()=>testBridge.emit({request:testBridge.download.request,ok:true,result:{success:true}}));
+    await page.clock.fastForward(5100);
+    await folderRow.focus();await page.keyboard.press('Escape');
+    await expect(page.locator('#download-selected')).toBeHidden();
+    await page.evaluate(()=>{
+      const dataTransfer=new DataTransfer();dataTransfer.items.add(new File(['x'],'drop.txt'));
+      for(const type of ['dragover','drop'])document.getElementById('files').dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer}));
+    });
+    expect(await page.evaluate(()=>testBridge.dropNames)).toEqual(['drop.txt']);
+    expect(await page.evaluate(()=>testBridge.upload.path)).toBe('/home/test');
+    await page.evaluate(()=>testBridge.emit({request:testBridge.upload.request,ok:true,result:{cancelled:true}}));
+    console.log('PASS plain folder click, modifier selection, long-press export, grouped queue and dropped file upload');
     await file.click({button:'right'});
     await expect(page.locator('#file-menu')).toBeVisible();
     await expect(page.locator('#file-menu [role=menuitem]').first()).toHaveText('下载 / 续传');

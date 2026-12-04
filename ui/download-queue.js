@@ -35,7 +35,8 @@ export function setupDownloadQueue({call,current,sessions,busy,render,report,com
   }
   async function enqueue(s,args){
     s.downloadJobs ||= [];
-    const existing=s.downloadJobs.find(j=>j.path===args.path&&j.state!=='completed');
+    const existing=s.downloadJobs.find(j=>j.path===args.path && j.state!=='completed' &&
+      (!args.destination || j.destination?.toLowerCase()===args.destination.toLowerCase()));
     if(existing){if(['paused','failed'].includes(existing.state))await resume(s,existing);return;}
     const job={...args,op:'download',name:args.path.split('/').filter(Boolean).at(-1),state:'queued'};
     s.downloadJobs.push(job);

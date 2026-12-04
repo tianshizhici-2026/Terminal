@@ -10,6 +10,7 @@ namespace Mist.Terminal;
 public partial class MainWindow : Window
 {
     private readonly ConcurrentDictionary<string, ITerminalSession> sessions = new();
+    private readonly Dictionary<string,CancellationTokenSource> drags = new();
     private readonly HashSet<string> opening = [];
     private readonly HashSet<string> cancelled = [];
     private readonly Dictionary<string, (CancellationTokenSource Cancellation, string TransferId, TaskCompletionSource Completion)> downloads = new();
@@ -57,6 +58,7 @@ public partial class MainWindow : Window
             updates?.Dispose();
             editor?.Dispose();
             foreach (var download in downloads.Values) download.Cancellation.Cancel();
+            foreach (var drag in drags.Values) drag.Cancel();
             foreach (var upload in uploads.Values) upload.Cancellation.Cancel();
             foreach (var session in sessions.Values) _ = Task.Run(session.Dispose);
             sessions.Clear(); Web.Dispose();
@@ -88,7 +90,10 @@ public partial class MainWindow : Window
             using var document = JsonDocument.Parse(e.WebMessageAsJson);
             var p = document.RootElement.Clone();
             request = S(p, "request");
-            var result = await Handle(S(p, "action"), p);
+            var action = S(p, "action");
+            var result = action == "sftp" && S(p,"op") == "upload" && p.TryGetProperty("dropped",out var dropped) && dropped.ValueKind == JsonValueKind.True
+                ? await FileOperation(S(p,"id"), p, e.AdditionalObjects.Cast<CoreWebView2File>().Select(f => f.Path).ToArray())
+                : await Handle(action, p);
             if (request.Length > 0) Send(new { request, ok = true, result });
         }
         catch (Exception ex)
@@ -102,6 +107,9 @@ public partial class MainWindow : Window
         string id = S(p, "id");
         switch (action)
         {
+            case "cancelFileDrag":
+                if (drags.TryGetValue(id, out var pendingDrag)) pendingDrag.Cancel();
+                return null;
             case "updateStatus": return updates?.Status;
             case "updateCheck":
                 if (updates != null) _ = updates.CheckAsync(manual: true);
@@ -151,6 +159,7 @@ public partial class MainWindow : Window
             case "close":
                 downloads.TryGetValue(id, out var download);
                 download.Cancellation?.Cancel();
+                if (drags.TryGetValue(id, out var drag)) drag.Cancel();
                 uploads.TryGetValue(id, out var upload);
                 upload.Cancellation?.Cancel();
                 foreach (var key in downloadDestinations.Keys.Where(x => x.Id == id).ToArray()) downloadDestinations.Remove(key);
@@ -201,10 +210,35 @@ public partial class MainWindow : Window
         if (!ConfirmWindow.Ask(this, "信任此服务器？", $"首次连接 {key}\n核对指纹后，信任并保存此服务器。", "信任并连接", $"SHA256:{fingerprint}")) return false;
         hosts[key] = fingerprint; File.WriteAllText(path, JsonSerializer.Serialize(hosts)); return true;
     });
-    private async Task<object?> FileOperation(string id, JsonElement p)
+    private async Task<object?> FileOperation(string id, JsonElement p, string[]? droppedFiles = null)
     {
         if (!sessions.TryGetValue(id, out var session) || session is not SshSession remote) throw new InvalidOperationException("请先连接 SSH 会话");
         string op = S(p, "op"), path = S(p, "path", "."), local = "";
+        if (op is "chooseDownloadFolder" or "dragDownload")
+        {
+            string[] paths = p.GetProperty("paths").EnumerateArray().Select(v => v.GetString() ?? "").ToArray();
+            var names = paths.Select(v => FolderDownload.SafeName(v.Split('/').Last())).ToArray();
+            if (names.Length == 0 || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
+                throw new IOException("请选择可分别保存的文件。");
+            if (op == "dragDownload")
+            {
+                using var drag = new CancellationTokenSource();
+                if (!drags.TryAdd(id,drag)) throw new IOException("请等待拖放完成。");
+                try
+                {
+                    string? folder = await ExplorerDrag.DestinationAsync(drag.Token);
+                    if (folder == null || drag.IsCancellationRequested) return null;
+                    string message = names.Length == 1 ? names[0] : $"已选择 {names.Length} 项";
+                    if (!await ConfirmWindow.AskAsync(this, "下载到此文件夹？", message, "下载", folder, drag.Token)) return null;
+                    if (drag.IsCancellationRequested) return null;
+                    return names.Select(name => Path.Combine(folder, name)).ToArray();
+                }
+                catch (OperationCanceledException) when (drag.IsCancellationRequested) { return null; }
+                finally { drags.Remove(id); }
+            }
+            var picker = new OpenFolderDialog { Title = "选择下载目录" };
+            return picker.ShowDialog(this) == true ? names.Select(name => Path.Combine(picker.FolderName,name)).ToArray() : null;
+        }
         if (op == "edit")
         {
             editor!.Attach(remote.FileIdentity, remote, remote.CreateEditorClient);
@@ -218,10 +252,21 @@ public partial class MainWindow : Window
         if (op == "upload")
         {
             if (uploads.ContainsKey(id)) throw new InvalidOperationException("当前会话已有上传任务。");
-            var dialog = new OpenFileDialog { Title = "选择上传文件", Multiselect = true };
-            if (dialog.ShowDialog(this) != true) return new { cancelled = true };
+            if (droppedFiles != null)
+            {
+                if (droppedFiles.Length == 0 || droppedFiles.Any(path => !File.Exists(path))) throw new IOException("请拖入普通文件。");
+                string message = droppedFiles.Length == 1 ? Path.GetFileName(droppedFiles[0]) : $"已选择 {droppedFiles.Length} 个文件";
+                if (!await ConfirmWindow.AskAsync(this, "上传到远程目录？", message, "上传", path))
+                    return new { cancelled = true };
+                uploadFiles = droppedFiles;
+            }
+            else
+            {
+                var dialog = new OpenFileDialog { Title = "选择上传文件", Multiselect = true };
+                if (dialog.ShowDialog(this) != true) return new { cancelled = true };
+                uploadFiles = dialog.FileNames;
+            }
             if (!sessions.TryGetValue(id, out var selectedSession) || selectedSession != remote) throw new IOException("会话已结束，请重新连接后上传。");
-            uploadFiles = dialog.FileNames;
         }
         if (op is "download" or "prepareDownload")
         {
@@ -248,7 +293,7 @@ public partial class MainWindow : Window
                     bool folder = S(p,"directory") == "yes";
                     string message = restart ? (folder ? "将清除旧断点，重新检查文件。" : "将丢弃此位置的旧断点，从头下载。") : "此位置已存在同名内容。";
                     message += folder ? "\n新增或更新文件，跳过未改动文件，保留本地其他文件。" : "\n下载完成后替换原文件；中断时保留原文件。";
-                    if (!ConfirmWindow.Ask(this, "确认下载并覆盖？", message, "下载并覆盖", local)) return new { cancelled = true };
+                    if (!await ConfirmWindow.AskAsync(this, "确认下载并覆盖？", message, "下载并覆盖", local)) return new { cancelled = true };
                     overwrite = true;
                 }
                 if (op == "prepareDownload") return new { prepared = true, destination = local, overwrite = overwrite ? "yes" : "no" };
