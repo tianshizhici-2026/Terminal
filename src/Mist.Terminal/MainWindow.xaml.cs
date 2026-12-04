@@ -236,7 +236,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                var dialog = new SaveFileDialog { FileName = path.Split('/').Last(), Title = restart ? "重新下载并覆盖" : "下载 / 续传", OverwritePrompt = false };
+                var dialog = new SaveFileDialog { FileName = path.Split('/').Last(), Title = "下载 / 续传", OverwritePrompt = false };
                 if (dialog.ShowDialog(this) != true) return new { cancelled = true };
                 local = dialog.FileName;
             }
@@ -296,6 +296,7 @@ public partial class MainWindow : Window
                 return new { success = true };
             });
         }
+        catch (DownloadRestartRequiredException ex) { return new { restartRequired = true, error = ex.Message }; }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return new { paused = true }; }
         catch (Exception ex) when (ex is Renci.SshNet.Common.SshConnectionException or Renci.SshNet.Common.SshOperationTimeoutException or ObjectDisposedException)
         {

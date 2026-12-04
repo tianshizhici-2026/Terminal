@@ -2,6 +2,8 @@ using System.IO;
 
 namespace Mist.Terminal;
 
+internal sealed class DownloadRestartRequiredException(string message, Exception? inner = null) : IOException(message, inner) { }
+
 internal static class DownloadFiles
 {
     public static void NoLinks(string path)
@@ -30,7 +32,7 @@ internal static class DownloadFiles
     {
         NoLinks(destination);
         if (!Directory.Exists(destination)) { Directory.Move(tree, destination); return null; }
-        if (!overwrite) throw new IOException("目标文件夹已存在，请选择重新下载并覆盖。");
+        if (!overwrite) throw new IOException("目标文件夹已存在，请确认覆盖。");
         CheckTree(destination);
         string backup = destination + ".terminal.backup-" + Guid.NewGuid().ToString("N");
         Directory.Move(destination, backup);

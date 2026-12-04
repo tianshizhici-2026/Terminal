@@ -117,7 +117,7 @@ internal static class FolderDownload
         if (Directory.Exists(stage) || File.Exists(info))
         {
             if (!Directory.Exists(stage) || !File.Exists(info) || File.ReadAllText(info) != serialized)
-                throw new IOException("目录或服务器已变化，不能续传；请选择覆盖重下。");
+                throw new DownloadRestartRequiredException("目录或服务器已变化，点“继续”可重新下载。");
             foreach (var p in Directory.EnumerateFileSystemEntries(stage)) NoLinks(p);
         }
         else

@@ -12,7 +12,6 @@ export function setupDownloadQueue({call,current,sessions,busy,render,report,com
       if(job.state==='running')button('暂停',()=>pause(s,job));
       if(['failed','paused'].includes(job.state)){
         button('继续',()=>resume(s,job),s.state!=='connected');
-        button('覆盖重下',()=>resume(s,job,true),s.state!=='connected');
       }
       if(!['running','pausing','selecting'].includes(job.state))button('×',()=>{
         s.downloadJobs=s.downloadJobs.filter(x=>x!==job);job.attempt=null;
@@ -37,10 +36,10 @@ export function setupDownloadQueue({call,current,sessions,busy,render,report,com
   async function enqueue(s,args){
     s.downloadJobs ||= [];
     const existing=s.downloadJobs.find(j=>j.path===args.path&&j.state!=='completed');
-    if(existing){if(['paused','failed'].includes(existing.state))await resume(s,existing,args.restart==='yes');return;}
+    if(existing){if(['paused','failed'].includes(existing.state))await resume(s,existing);return;}
     const job={...args,op:'download',name:args.path.split('/').filter(Boolean).at(-1),state:'queued'};
     s.downloadJobs.push(job);
-    if(await prepare(s,job,args.restart==='yes'))job.state='queued';
+    if(await prepare(s,job))job.state='queued';
     else if(job.state==='queued')s.downloadJobs=s.downloadJobs.filter(j=>j!==job);
     render();pump(s);
   }
@@ -48,11 +47,14 @@ export function setupDownloadQueue({call,current,sessions,busy,render,report,com
     if(sessions.get(s.id)!==s || s.state!=='connected' || busy.has(s.id) || s.queueHeld || (s.downloadJobs||[]).some(j=>['pausing','running','selecting'].includes(j.state)))return;
     const job=s.downloadJobs?.find(j=>j.state==='queued');if(!job)return;
     const id=s.id,attempt=job.attempt=crypto.randomUUID();busy.add(id);job.state='running';s.transfer=job;render();
-    const restart=job.restartPending;job.restartPending=false;
+    const restart=job.restartPending;job.restartPending=false;job.restartRequired=false;
     try{
       const result=await call('sftp',{id,op:'download',path:job.path,directory:job.directory,destination:job.destination,resume:'yes',overwrite:job.overwrite,restart:restart?'yes':'no',transferId:attempt});
       if(!attached(s,job,id,attempt))return;
       if(result?.paused){job.state='paused';s.queueHeld=true;}
+      else if(result?.restartRequired){
+        job.state='failed';job.restartRequired=true;job.error=result.error;s.queueHeld=true;report(new Error(result.error));
+      }
       else if(result?.cancelled){job.state='failed';job.error='下载已取消';s.queueHeld=true;}
       else {
         if (result?.skipped) job.summary = job.name + ' · 跳过 ' + result.skipped + ' 项';
@@ -61,9 +63,10 @@ export function setupDownloadQueue({call,current,sessions,busy,render,report,com
     }catch(e){if(attached(s,job,id,attempt)){job.state='failed';job.error=e.message;s.queueHeld=true;report(e);}}
     finally{busy.delete(id);if(attached(s,job,id,attempt)){render();pump(s);}}
   }
-  async function resume(s,job,restart=false){
+  async function resume(s,job){
     if(!job || !['paused','failed'].includes(job.state) || s.state!=='connected')return;
-    if((restart || !job.destination) && !await prepare(s,job,restart)){render();return;}
+    const restart = job.restartRequired === true;
+    if ((restart || !job.destination || (job.state==='failed' && job.overwrite!=='yes')) && !await prepare(s,job,restart)) {render();return;}
     job.state='queued';job.error=null;s.queueHeld=false;
     s.downloadJobs=[job,...s.downloadJobs.filter(j=>j!==job)];pump(s);render();
   }

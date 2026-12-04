@@ -34,10 +34,10 @@ internal static class ResumableDownload
         {
             Checkpoint? saved;
             try { saved = JsonSerializer.Deserialize<Checkpoint>(File.ReadAllText(metadata)); }
-            catch (Exception ex) when (ex is IOException or JsonException)
-            { throw new IOException("续传记录不完整，请选择覆盖重下。", ex); }
+            catch (Exception ex) when (ex is FileNotFoundException or JsonException)
+            { throw new DownloadRestartRequiredException("续传记录不完整，点“继续”可重新下载。", ex); }
             if (!exists || saved != expected)
-                throw new IOException("服务器或远程文件已变化，不能续传。请选择覆盖重下。");
+                throw new DownloadRestartRequiredException("服务器或远程文件已变化，点“继续”可重新下载。");
         }
 
         using (var output = new FileStream(partial, exists ? FileMode.Open : FileMode.CreateNew,
@@ -54,7 +54,7 @@ internal static class ResumableDownload
                 catch { output.Dispose(); File.Delete(partial); throw; }
             }
             long done = output.Length;
-            if (done > expected.Size) throw new IOException("续传文件长度异常，请选择覆盖重下。");
+            if (done > expected.Size) throw new DownloadRestartRequiredException("续传文件长度异常，点“继续”可重新下载。");
             output.Position = done;
             progress(done, expected.Size);
             cancellation.ThrowIfCancellationRequested();
@@ -82,7 +82,7 @@ internal static class ResumableDownload
             cancellation.ThrowIfCancellationRequested();
             var final = client.GetAttributes(remotePath);
             if (final.Size != expected.Size || final.LastWriteTimeUtc.Ticks != expected.ModifiedTicks)
-                throw new IOException("下载期间远程文件发生变化，请选择覆盖重下。");
+                throw new DownloadRestartRequiredException("下载期间远程文件已变化，点“继续”可重新下载。");
             output.Flush(true);
         }
         // The existing destination survives interruption. Replace it only after a complete download.

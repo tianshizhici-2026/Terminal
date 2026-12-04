@@ -1,5 +1,6 @@
 import { setupSnippetSort } from './snippet-sort';
 import { keepCursorBlinking } from './cursor';
+import { recoverMouseAtShell, resetMouseTracking } from './mouse-tracking';
 import { preserveViewport } from './viewport-anchor';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -131,6 +132,7 @@ async function newSession(connection = null, replaceId = null, localShell = null
   const pane = document.createElement('div'); pane.className = 'terminal-pane'; pane.dataset.session = id; $('terminals').append(pane);
   const term = new Terminal({fontFamily:fonts[fontFamily],fontSize,fontWeight:'400',fontWeightBold:fontFamily==='JetBrains Mono'?'500':'700',lineHeight:1.32,letterSpacing:0,cursorBlink:true,cursorStyle:'bar',scrollback:10000,theme,allowProposedApi:true,convertEol:false,overviewRuler:{width:7},minimumContrastRatio:4.5,windowsPty:kind === 'local' ? {backend:'conpty',buildNumber:22621} : undefined});
   keepCursorBlinking(term);
+  recoverMouseAtShell(term);
   const fitter = new FitAddon(), search = new SearchAddon(); term.loadAddon(fitter); term.loadAddon(search);
   const s = {id,kind,name,shell,pane,term,fit:fitter,search,state:'connecting',connection:connection ? {...connection,password:undefined,passphrase:undefined} : null};
 
@@ -284,7 +286,12 @@ async function repeatSession(s,replace=false) {
 }
 function showSessionMenu(s,x,y) {
   const menu=$('session-menu');menu.replaceChildren();
-  for(const [label,action] of [['复制会话',()=>repeatSession(s)],['复制连接信息',()=>call('copy',{text:s.kind==='ssh'?`${s.connection.username}@${s.connection.host}:${s.connection.port||22}`:s.shell})],['重新连接',()=>repeatSession(s,true)],['关闭',()=>closeSession(s.id)]]) {
+  const actions = [['复制会话',()=>repeatSession(s)],['复制连接信息',()=>call('copy',{text:s.kind==='ssh'?`${s.connection.username}@${s.connection.host}:${s.connection.port||22}`:s.shell})]];
+  if (s.term.modes.mouseTrackingMode !== 'none') {
+    actions.push(['恢复鼠标滚动', () => { resetMouseTracking(s.term); s.term.focus(); }]);
+  }
+  actions.push(['重新连接',()=>repeatSession(s,true)],['关闭',()=>closeSession(s.id)]);
+  for(const [label,action] of actions) {
     const button=document.createElement('button');button.role='menuitem';button.textContent=label;
     button.onclick=()=>{menu.hidePopover();Promise.resolve(action()).catch(report);};menu.append(button);
   }
@@ -472,7 +479,6 @@ function openFileMenu(entry, id, row, x, y) {
   add(entry.directory ? '打开文件夹' : '下载 / 续传', () => entry.directory ? loadFiles(entry.path) : fileAction('download',{path:entry.path}));
   if(!entry.directory)add('本地编辑',()=>fileAction('edit',{path:entry.path}));
   if(entry.directory)add('下载文件夹 / 续传',()=>fileAction('download',{path:entry.path,directory:'yes'}));
-  add('重新下载并覆盖…',()=>fileAction('download',{path:entry.path,directory:entry.directory?'yes':undefined,restart:'yes'}));
   add('重命名', async () => { const name = await askText('重命名',entry.name); if (fileSession?.id === id && name && validFileName(name)) fileAction('rename',{path:entry.path,destination:entry.path.slice(0,entry.path.lastIndexOf('/')+1)+name}); });
   showFileActions(actions,id,row,x,y);
 }
