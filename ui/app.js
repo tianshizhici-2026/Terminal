@@ -96,7 +96,17 @@ function updateStatus() {
   $('session-count').textContent = `${sessions.size} 个会话`;
   $('status-dot').style.background = s?.state === 'offline' ? '#ff7885' : '#b1cebc';
 }
-setupSnippetSort($('tabs'),{axis:'x',rowSelector:'.tab',ignoreSelector:'.tab-close',idKey:'session',restore:renderTabs,commit:ids=>{
+const tabStrip = $('tabs');
+tabStrip.closest('.tabs-row').addEventListener('wheel', e => {
+  if (e.ctrlKey || tabStrip.scrollWidth <= tabStrip.clientWidth) return;
+  const mode = e.deltaMode;
+  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  const unit = mode === WheelEvent.DOM_DELTA_PAGE ? tabStrip.clientWidth :
+    mode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(tabStrip).fontSize) : 1;
+  e.preventDefault();
+  tabStrip.scrollLeft += delta * unit;
+}, {passive:false});
+setupSnippetSort(tabStrip,{axis:'x',rowSelector:'.tab',ignoreSelector:'.tab-close',idKey:'session',restore:renderTabs,commit:ids=>{
   if(ids.length!==sessions.size || new Set(ids).size!==sessions.size || ids.some(id=>!sessions.has(id))){renderTabs();return;}
   const ordered=ids.map(id=>[id,sessions.get(id)]);sessions.clear();for(const [id,s] of ordered)sessions.set(id,s);
   renderTabs();focusTerminal();
