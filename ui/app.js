@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import './style.css';
+import { icon, installIcons } from './icons';
 import { setupPanelResize } from './panel-resize';
 import { setupSnippets } from './snippets';
 import { setupDownloadQueue } from './download-queue';
@@ -55,6 +56,12 @@ document.addEventListener('focusin',({target})=>{
   snippetField=target.matches('#remote-path, #file-filter')?target:null;
 });
 const snippets = setupSnippets({paste:pasteSnippet,execute:text=>executeSnippet(current(),text),save:()=>save(),confirm:confirmAction,report});
+installIcons();
+// Keep the native buttons in sync when panels close via their own controls or window resize.
+const panelState = new MutationObserver(() => notify('panels', {
+  files: !$('files').hidden, snippets: !$('snippets').hidden
+}));
+for (const panel of [$('files'), $('snippets')]) panelState.observe(panel, {attributes:true,attributeFilter:['hidden']});
 const sftpSize = setupPanelResize($('files'), () => save().catch(report), {id:'sftp-resizer',label:'调整 SFTP 宽度',otherPanel:$('snippets')});
 const snippetsSize = setupPanelResize($('snippets'), () => save().catch(report), {id:'snippets-resizer',label:'调整常用代码宽度',otherPanel:$('files'),edge:'left',defaultWidth:320,minWidth:260});
 const updates = setupUpdates({call,bridge,report});
@@ -93,8 +100,8 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)requestAni
 function updateStatus() {
   const s = current();
   $('status').textContent = s ? (s.state === 'connected' ? (s.kind === 'ssh' ? `${s.connection.username}@${s.connection.host}` : '本地 · ' + s.name) : s.state === 'connecting' ? '正在连接…' : '会话已结束') : '未连接';
-  $('session-count').textContent = `${sessions.size} 个会话`;
-  $('status-dot').style.background = s?.state === 'offline' ? '#ff7885' : '#b1cebc';
+  $('status').title = $('status').textContent;
+  $('status-dot').className = s?.state || '';
 }
 const tabStrip = $('tabs');
 tabStrip.closest('.tabs-row').addEventListener('wheel', e => {
@@ -112,17 +119,24 @@ setupSnippetSort(tabStrip,{axis:'x',rowSelector:'.tab',ignoreSelector:'.tab-clos
   renderTabs();focusTerminal();
 }});
 function renderTabs() {
-  $('tabs').replaceChildren();
+  const previous = tabStrip.querySelector('.selected')?.dataset.session;
+  const scrollLeft = tabStrip.scrollLeft;
+  const rows = document.createDocumentFragment();
   for (const s of sessions.values()) {
     const tab = document.createElement('div'); tab.dataset.session=s.id; tab.className = `tab ${s.id === activeId ? 'selected' : ''} ${s.state}`;
     const dot = document.createElement('span'); dot.className = 'tab-dot'; dot.title=s.state==='offline'?'已断开':s.state==='connecting'?'正在连接':'已连接';
     const label = document.createElement('button'); label.className = 'tab-label'; label.textContent = s.name; label.setAttribute('role', 'tab'); label.setAttribute('aria-selected', String(s.id === activeId)); label.title = s.name;
-    label.onclick = () => activate(s.id); label.ondblclick = async () => { const name = await askText('重命名终端', s.name); if (name) { s.name = name.slice(0,60); renderTabs(); updateStatus(); } };
-    const close = document.createElement('button'); close.className = 'tab-close'; close.textContent = '×'; close.title = '关闭 ' + s.name; close.onclick = () => closeSession(s.id);
-    tab.append(dot,label,close); $('tabs').append(tab);
+    label.onclick = () => s.id === activeId ? focusTerminal() : activate(s.id);
+    label.ondblclick = async () => { const name = await askText('重命名终端', s.name); if (name) { s.name = name.slice(0,60); renderTabs(); } };
+    const close = document.createElement('button'); close.className = 'tab-close'; close.append(icon('close')); close.title = '关闭 ' + s.name; close.onclick = () => closeSession(s.id);
+    tab.append(dot,label,close); rows.append(tab);
     tab.oncontextmenu=e=>{e.preventDefault();showSessionMenu(s,e.clientX,e.clientY);};
   }
-  $('empty').hidden = sessions.size > 0; updateStatus();
+  tabStrip.replaceChildren(rows);
+  $('empty').hidden = sessions.size > 0;
+  updateStatus();
+  tabStrip.scrollLeft = scrollLeft;
+  if (previous !== activeId) tabStrip.querySelector('.selected')?.scrollIntoView({inline:'nearest',block:'nearest'});
 }
 function fit(s) {
   if (!s || s.pane.hidden) return;
@@ -258,10 +272,11 @@ function renderProfiles() {
     const makeRow=()=>{
     const row = document.createElement('div'); row.className = 'profile'; row.dataset.profile=p.id;
     const button = document.createElement('button'); button.className = 'profile-main'; button.title = '编辑 / 连接 ' + p.name;
-    const name = document.createElement('b'); name.textContent = '⌁  ' + p.name;
-    const host = document.createElement('small'); host.textContent = `${p.username}@${p.host}`; button.append(name,host); button.onclick = () => openConnection(p);
+    const name = document.createElement('b'); name.textContent = p.name;
+    const host = document.createElement('small'); host.textContent = `${p.username}@${p.host}${p.port && Number(p.port)!==22?':'+p.port:''}`;
+    button.append(icon('server'),name,host,icon('edit')); button.onclick = () => openConnection(p);
     const connect = document.createElement('button'); connect.textContent = '连接'; connect.title = '连接 '+p.name; connect.className = 'profile-connect';
-    connect.onclick=()=>connectProfile(p).catch(report);
+    connect.append(icon('launch')); connect.onclick=()=>connectProfile(p).catch(report);
     row.append(button,connect);return row;
     };
     $('profiles').append(makeRow());if(index<8)$('recent-profiles').append(makeRow());
@@ -401,8 +416,8 @@ function runSearch() {
       $('search-results').append(button);
     }
   }
-  $('search-summary').textContent = query ? `${count} 行匹配 · ${sessions.size} 个终端${count > 200 ? ' · 显示前 200 行' : ''}` : '输入关键词，即刻查找';
-  if (!query || !count) { const hint = document.createElement('p'); hint.className = 'search-empty'; hint.textContent = query ? '没有匹配的内容，试试其他关键词。' : '输入关键词'; $('search-results').append(hint); }
+  $('search-summary').textContent = query ? `${count} 行匹配 · ${sessions.size} 个终端${count > 200 ? ' · 显示前 200 行' : ''}` : sessions.size ? `${sessions.size} 个终端 · 各最近 10,000 行` : '暂无打开的终端';
+  if (query && !count) { const hint = document.createElement('p'); hint.className = 'search-empty'; hint.textContent = '没有匹配的内容'; $('search-results').append(hint); }
 }
 $('search-input').oninput = () => { $('search-results').replaceChildren(); clearTimeout(searchTimer); searchTimer = setTimeout(runSearch,100); };
 $('case-sensitive').onchange = runSearch;
@@ -425,6 +440,7 @@ function updateFilePanel() {
   if(!fileCurrent())fileSession=(fileSession && fileServers.get(fileServerKey(fileSession))) ||
     (current()?.kind==='ssh' && fileServers.get(fileServerKey(current()))) || fileServers.values().next().value || null;
   const select=$('file-server'), options=[...fileServers.values()].map(s=>({id:s.id,label:`${s.name} · ${s.connection.username}@${s.connection.host}${Number(s.connection.port)&&Number(s.connection.port)!==22?':'+s.connection.port:''}${s.state==='connected'?'':' · 未连接'}`}));
+  serverBar.hidden=!servers.length;
   const key=JSON.stringify(options);
   if(select.dataset.options!==key){select.replaceChildren(...options.map(o=>new Option(o.label,o.id)));select.dataset.options=key;}
   const s=fileCurrent();select.value=s?.id||'';select.disabled=!servers.length;
@@ -462,6 +478,9 @@ const downloadQueue=setupDownloadQueue({call,current:fileCurrent,sessions,busy:f
 function renderTransfer() {
   downloadQueue.refresh();
   const s = fileCurrent(), t = s?.transfer;
+  const progress = $('transfer-progress');
+  progress.hidden = !t || !['running','paused','pausing'].includes(t.state) || !(t.total > 0);
+  if (!progress.hidden) progress.value = (t.done || 0) / t.total * 100;
   $('transfer-toggle').hidden = !t || t.op !== 'download' || !['running','pausing','paused','failed'].includes(t.state);
   $('transfer-toggle').disabled = t?.state === 'pausing' || s?.state !== 'connected';
   $('transfer-toggle').textContent = ['paused','failed'].includes(t?.state) ? '继续' : t?.state === 'pausing' ? '暂停中…' : '暂停';
@@ -520,11 +539,10 @@ const fileFilter = setupFileFilter(entries => {
     for (const entry of entries) {
       const row = document.createElement('div'); row.className = 'file-row';
       const open = document.createElement('button'); open.className = 'file-open'; open.title = entry.path;
-      const icon = document.createElement('span'); icon.textContent = entry.directory ? '▱' : '≡';
-      const name = document.createElement('b'); name.textContent = entry.name; open.append(icon,name);
+      const name = document.createElement('b'); name.textContent = entry.name; open.append(icon(entry.directory ? 'folder' : 'file'),name);
       selection.bind(row,open,entry,() => entry.directory ? loadFiles(entry.path) : fileAction('download',{path:entry.path}));
       const size = document.createElement('small'); size.textContent = entry.directory ? '' : formatSize(entry.size);
-      const rename = document.createElement('button'); rename.className = 'file-rename'; rename.textContent = '⋯'; rename.title = '文件操作'; rename.setAttribute('aria-haspopup','menu');
+      const rename = document.createElement('button'); rename.className = 'file-rename'; rename.append(icon('more')); rename.title = '文件操作'; rename.setAttribute('aria-haspopup','menu');
       rename.onclick = () => openFileMenu(entry,id,row);
       row.oncontextmenu = e => { e.preventDefault(); openFileMenu(entry,id,row,e.clientX,e.clientY); };
       row.append(open,size,rename); $('file-list').append(row);
@@ -605,7 +623,15 @@ $('mkdir').onclick = () => {
 function askText(title,value) { return new Promise(resolve => { $('text-title').textContent = title; $('text-value').value = value; let answer = null; $('text-form').onsubmit = e => { e.preventDefault(); answer = $('text-value').value.trim(); $('text-dialog').close(); }; $('text-dialog').addEventListener('close',() => resolve(answer),{once:true}); $('text-dialog').showModal(); $('text-value').select(); }); }
 function confirmAction(title,message) { return new Promise(resolve => { $('confirm-title').textContent = title; $('confirm-message').textContent = message; let answer = false; $('confirm-yes').onclick = () => { answer = true; $('confirm-dialog').close(); }; $('confirm-no').onclick = () => $('confirm-dialog').close(); $('confirm-dialog').addEventListener('close',() => resolve(answer),{once:true}); $('confirm-dialog').showModal(); }); }
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).close());
-function openConnections() { $('connections-menu').togglePopover(); }
+const connections = $('connections-menu');
+function openConnections() { connections.togglePopover(); }
+connections.addEventListener('beforetoggle', e => {
+  if (e.newState !== 'open') return;
+  $('local-shell').textContent = $('shell').selectedOptions[0].text;
+  connections.classList.toggle('from-home', e.source === $('all-profiles'));
+  connections.classList.toggle('from-tab', e.source === $('tab-plus'));
+  if (e.source === $('tab-plus')) connections.style.setProperty('--anchor', e.source.getBoundingClientRect().left + 'px');
+});
 window.terminalAction = action => {
   $('file-menu').hidePopover(); $('session-menu').hidePopover();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
@@ -617,9 +643,8 @@ window.terminalAction = action => {
   else if (action === 'settings') $('settings-dialog').showModal();
   else if (action === 'help') $('help-dialog').showModal();
 };
-$('new-local').onclick = () => { $('connections-menu').hidePopover(); newSession(); };
-for (const id of ['tab-plus','empty-new']) $(id).onclick = openConnections;
-for (const id of ['new-ssh','add-profile']) $(id).onclick = () => openConnection();
+for (const id of ['new-local','empty-local']) $(id).onclick = () => { connections.hidePopover(); newSession(); };
+for (const id of ['new-ssh','add-profile','empty-new']) $(id).onclick = () => openConnection();
 $('font-reset').onclick = () => setFont(14);
 $('font-minus').onclick = () => setFont(fontSize-1);
 $('font-plus').onclick = () => setFont(fontSize+1);

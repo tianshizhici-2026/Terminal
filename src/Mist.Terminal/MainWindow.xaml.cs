@@ -67,7 +67,7 @@ public partial class MainWindow : Window
     private async void ToolbarClick(object sender, RoutedEventArgs e)
     {
         if (Web.CoreWebView2 == null) return;
-        var action = (sender as System.Windows.Controls.Button)?.Tag?.ToString();
+        var action = (sender as FrameworkElement)?.Tag?.ToString();
         await Web.ExecuteScriptAsync($"window.terminalAction?.({JsonSerializer.Serialize(action)})");
         Web.Focus();
     }
@@ -107,6 +107,10 @@ public partial class MainWindow : Window
         string id = S(p, "id");
         switch (action)
         {
+            case "panels":
+                FilesButton.IsChecked = p.GetProperty("files").GetBoolean();
+                SnippetsButton.IsChecked = p.GetProperty("snippets").GetBoolean();
+                return null;
             case "cancelFileDrag":
                 if (drags.TryGetValue(id, out var pendingDrag)) pendingDrag.Cancel();
                 return null;
