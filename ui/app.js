@@ -471,22 +471,72 @@ function completeTransfer(s, transfer) {
     if(sessions.get(s.id)===s)renderTransfer();
   },5000);
 }
-function interruptUpload(s) {
-  if(s.transfer?.op==='upload' && s.transfer.state==='running') { s.transfer.state='failed';s.transfer.error='上传已中断，请重新选择未完成的文件。';s.transfer.attempt=null; }
+function failUpload(s, transfer, title, details) {
+  transfer.state='failed';
+  transfer.attempt=null;
+  transfer.error=details;
+  // Keep the last failure visible even when a queued download takes over the progress row.
+  toast(`${title} · ${details.split('\n',1)[0].slice(0,180)}`,7000);
+  s.uploadIssue={title:`${title} · ${transfer.path}`,details,timer:toastTimer};
 }
+function clearUploadIssue(s) {
+  if(s.uploadIssue?.timer===toastTimer)$('toast').classList.remove('show');
+  s.uploadIssue=null;
+}
+function finishUpload(s,transfer,result) {
+  if(!Array.isArray(result?.files))throw new Error('未收到上传结果，请刷新目录确认。');
+  transfer.summary=`上传 ${result.uploaded}`+(result.skipped?`，跳过 ${result.skipped}`:'')+(result.failed?`，失败 ${result.failed}`:'')+(result.pending?`，未上传 ${result.pending}`:'');
+  const labels={uploaded:'已上传',skipped:'同名项已存在',pending:'尚未上传',failed:'服务器未说明失败原因'};
+  const describe=file=>`${file.name}：${file.error||labels[file.state]}`;
+  transfer.details=result.files.map(describe).join('\n');
+  if(result.success){
+    clearUploadIssue(s);
+    if(result.skipped)transfer.summary+='（同名项已存在）';
+    completeTransfer(s,transfer);
+    return;
+  }
+  const issues=result.files.filter(f=>f.state==='failed'||f.state==='pending');
+  const title=result.uploaded?'部分文件未上传':result.failed?'上传失败':'上传已中断';
+  failUpload(s,transfer,title,issues.map(describe).join('\n')||transfer.summary);
+}
+function interruptUpload(s) {
+  const t=s.transfer;
+  if(t?.op!=='upload' || t.state!=='running')return;
+  t.summary='上传已中断';
+  failUpload(s,t,'上传已中断',(t.count?t.name+'：':'')+'连接已断开，请重新连接后选择未完成的文件。');
+}
+let displayedIssue=null;
+function renderUploadIssue(s) {
+  const issue=s?.uploadIssue;
+  $('upload-issue').hidden=!issue || (s?.transfer?.op==='upload' && s.transfer.state==='running');
+  if(displayedIssue===issue)return;
+  displayedIssue=issue;
+  $('upload-issue-title').textContent=$('upload-issue-title').title=issue?.title||'';
+  const details=$('upload-issue-details');
+  details.textContent=issue?.details||'';
+  details.scrollTop=0;
+}
+$('upload-issue-close').onclick=()=>{
+  const s=fileCurrent();
+  if(!s)return;
+  clearUploadIssue(s);
+  if(s.transfer?.op==='upload' && s.transfer.state==='failed')s.transfer=null;
+  renderTransfer();
+};
 const downloadQueue=setupDownloadQueue({call,current:fileCurrent,sessions,busy:fileBusy,render:()=>renderTransfer(),report,complete:completeTransfer});
 function renderTransfer() {
   downloadQueue.refresh();
   const s = fileCurrent(), t = s?.transfer;
+  renderUploadIssue(s);
   const progress = $('transfer-progress');
   progress.hidden = !t || !['running','paused','pausing'].includes(t.state) || !(t.total > 0);
   if (!progress.hidden) progress.value = (t.done || 0) / t.total * 100;
   $('transfer-toggle').hidden = !t || t.op !== 'download' || !['running','pausing','paused','failed'].includes(t.state);
   $('transfer-toggle').disabled = t?.state === 'pausing' || s?.state !== 'connected';
   $('transfer-toggle').textContent = ['paused','failed'].includes(t?.state) ? '继续' : t?.state === 'pausing' ? '暂停中…' : '暂停';
-  if (!t) { $('transfer').textContent = s?.fileSummary || ''; return; }
+  if (!t) { $('transfer').textContent = s?.fileSummary || ''; $('transfer').title=''; return; }
   const label = {queued:'等待',selecting:'选择位置',running:'传输中',pausing:'暂停中',paused:'已暂停',failed:'已中断',completed:'已完成'}[t.state];
-  $('transfer').textContent = t.summary ? `${t.state==='failed'?'未全部完成':label} · ${t.summary}` : `${label}${t.count?` ${t.index}/${t.count}`:''} · ${t.name}${t.total != null ? ` · ${t.total ? Math.round(t.done/t.total*100) : 100}%` : ''}`;
+  $('transfer').textContent = t.summary ? (t.op==='upload' && t.state==='failed' ? t.summary : `${label} · ${t.summary}`) : `${label}${t.count?` ${t.index}/${t.count}`:''} · ${t.name}${t.total != null ? ` · ${t.total ? Math.round(t.done/t.total*100) : 100}%` : ''}`;
   $('transfer').title = t.details || t.error || (t.done != null ? `${formatSize(t.done)} / ${formatSize(t.total)}` : t.name);
 }
 $('transfer-toggle').onclick=()=>{
@@ -568,7 +618,7 @@ async function fileAction(op,args,files) {
   if (!s || s.state !== 'connected') return;
   if(op==='download')return downloadQueue.enqueue(s,args);
   if (fileBusy.has(id)) { toast('请等待当前传输完成'); return; }
-  const path = filePath, previous = s.transfer, isTransfer = ['download','upload'].includes(op);
+  const path = filePath, previous = s.transfer, isTransfer = op==='upload';
   fileBusy.add(id);
   const transfer=isTransfer?{op,path:args.path,name:args.path.split('/').at(-1)||'上传',state:'running',attempt:crypto.randomUUID()}:null;
   if (isTransfer) s.transfer = transfer;
@@ -579,18 +629,20 @@ async function fileAction(op,args,files) {
     const result = await call('sftp',{id,op,...args,...(transferId?{transferId}:{}),...(files?{dropped:true}:{})},files);
     if(!attached())return;
     if (result?.cancelled) s.transfer = previous;
-    else if (result?.paused) s.transfer.state = 'paused';
-    else if(op==='upload' && result?.files) {
-      transfer.summary=`上传 ${result.uploaded}`+(result.skipped?`，跳过 ${result.skipped}`:'')+(result.failed?`，失败 ${result.failed}`:'')+(result.pending?`，未上传 ${result.pending}`:'');
-      transfer.details=result.files.map(file=>`${file.name}：${file.error||'已上传'}`).join('\n');
-      if(result.success)completeTransfer(s,transfer);
-      else {transfer.state='failed';transfer.error=transfer.details;report(new Error(transfer.summary));}
+    else if(op==='upload') {
+      if(result?.paused) { interruptUpload(s); return; }
+      finishUpload(s,transfer,result);
     }
-    else { if (isTransfer) completeTransfer(s,s.transfer); if(op!=='edit')toast('文件操作已完成',5000); }
+    else if(op!=='edit')toast('文件操作已完成',5000);
     if(op==='upload' && !result?.cancelled)s.fileLoaded=false;
     if (fileCurrent()===s && filePath===path && s.state==='connected' && !result?.paused && !result?.cancelled && !['download','edit'].includes(op)) await loadFiles(path,s);
   }
-  catch (e) { if(attached()){if (isTransfer) { transfer.state = 'failed'; transfer.error = e.message; } report(e);} }
+  catch (e) {
+    if(!attached())return;
+    if(op!=='upload'){report(e);return;}
+    transfer.summary='上传失败';
+    failUpload(s,transfer,'上传失败',(transfer.count?transfer.name+'：':'')+(e.message||'请检查连接后重试。'));
+  }
   finally { fileBusy.delete(id); renderTransfer(); downloadQueue.pump(s); }
 }
 function toggleFiles() { if($('files').hidden && innerWidth<1100) $('snippets').hidden=true; $('file-menu').hidePopover(); $('files').hidden = !$('files').hidden; updateFilePanel(); }

@@ -80,6 +80,10 @@ class Files(paramiko.SFTPServerInterface):
         return self.stat(path)
     def open(self,path,flags,attr):
         try:
+            if posixpath.basename(path).startswith('.terminal-upload-'):
+                parent = posixpath.basename(posixpath.dirname(path))
+                if parent == '__deny_upload__': return paramiko.SFTP_PERMISSION_DENIED
+                if parent == '__fail_upload__': return paramiko.SFTP_FAILURE
             if path == '/__test_read_counts__.json' and not flags & (os.O_WRONLY | os.O_RDWR):
                 self.local(path).write_text(json.dumps(READ_BYTES), encoding='utf-8')
             fd=os.open(self.local(path),flags|getattr(os,'O_BINARY',0),0o600)
@@ -94,6 +98,8 @@ class Files(paramiko.SFTPServerInterface):
         try:self.local(path).mkdir();return paramiko.SFTP_OK
         except OSError as e:return paramiko.SFTPServer.convert_errno(e.errno)
     def rename(self,old,new):
+        if posixpath.basename(old).startswith('.terminal-upload-') and posixpath.basename(new) == '__deny_rename__':
+            return paramiko.SFTP_PERMISSION_DENIED
         try:self.local(old).rename(self.local(new));return paramiko.SFTP_OK
         except OSError as e:return paramiko.SFTPServer.convert_errno(e.errno)
     def posix_rename(self,old,new):

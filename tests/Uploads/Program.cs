@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using Mist.Terminal;
 using Renci.SshNet;
+using Renci.SshNet.Common;
+using Renci.SshNet.Sftp;
 
 string root = Path.Combine(Path.GetTempPath(), "terminal-upload-test-" + Guid.NewGuid().ToString("N"));
 string remote = "/batch-upload-" + Guid.NewGuid().ToString("N");
@@ -27,6 +29,26 @@ try
     string next = Local("new.txt", [4,5,6]);
     result = BatchUpload.Run(client, [text, Path.Combine(root, "missing.txt"), next], remote, _ => {});
     Check(result.Uploaded == 1 && result.Skipped == 1 && result.Failed == 1 && result.Files[1].Name == "missing.txt", "existing names skip and local failure does not block remaining files");
+    Check(result.Files[1].Error!.Contains("本地文件不存在"), "missing local source is distinguished from a missing destination");
+    string denied = remote + "/__deny_upload__", failed = remote + "/__fail_upload__";
+    client.CreateDirectory(denied);
+    client.CreateDirectory(failed);
+    result = BatchUpload.Run(client, [text, data], denied, _ => {});
+    Check(result.Failed == 2 && result.Files.All(f => f.Error!.Contains("写入权限")) && !client.Exists(denied + "/data.bin"), "readable but unwritable directory reports permission denial for each file");
+    result = BatchUpload.Run(client, [text], remote + "/missing", _ => {});
+    Check(result.Failed == 1 && result.Files[0].Error!.Contains("远程目录"), "missing remote directory is identified");
+    result = BatchUpload.Run(client, [text], failed, _ => {});
+    Check(result.Failed == 1 && result.Files[0].Error!.Contains("未说明"), "generic SFTP failure does not claim a specific cause");
+    foreach (var (message, hint) in new[] { ("No space left on device", "磁盘空间不足"), ("Disk quota exceeded", "配额"), ("Read-only file system", "只读") })
+        Check(BatchUpload.DescribeError(new SftpException(StatusCode.Failure, message)).Contains(hint), "explicit server reason: " + message);
+    string locked = Local("locked.txt", [7]);
+    using (File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        result = BatchUpload.Run(client, [locked], remote, _ => {});
+    Check(result.Failed == 1 && result.Files[0].Error!.Contains("占用") && !client.Exists(remote + "/locked.txt"), "locked local source is reported without creating a remote file");
+    result = BatchUpload.Run(client, [Local("__deny_rename__", [1]), Local("after.txt", [2])], remote, _ => {});
+    Check(result.Failed == 1 && result.Uploaded == 1 && result.Files[0].Error!.Contains("写入权限")
+        && !client.Exists(remote + "/__deny_rename__") && !client.ListDirectory(remote).Any(x=>x.Name.StartsWith(".terminal-upload-")),
+        "rename denial after the last byte cleans up staging, reports failure and continues");
     Check(client.ReadAllBytes(remote + "/中文 文本.txt").SequenceEqual(chinese), "same-name upload never overwrites remote content");
     client.CreateDirectory(remote + "/directory.txt");
     result = BatchUpload.Run(client, [Local("directory.txt", [1])], remote, _ => {});
@@ -55,6 +77,7 @@ try
     using (var broken = Connect())
         result = BatchUpload.Run(broken, [first, dropped, last], remote, p => { if(p.Index == 2 && p.Done > 0)broken.Disconnect(); });
     Check(result.Uploaded == 1 && result.Failed == 1 && result.Pending == 1 && client.Exists(remote + "/first.txt") && !client.Exists(remote + "/dropped.bin") && !client.Exists(remote + "/last.txt"), "transport loss retains completed files and reports failed/unattempted files");
+    Check(result.Files[1].Error!.Contains("连接已断开"), "transport loss provides a reconnect hint");
     using (var reconnected = Connect()) result = BatchUpload.Run(reconnected, [first, dropped, last], remote, _ => {});
     Check(result.Uploaded == 2 && result.Skipped == 1 && client.ReadAllBytes(remote + "/dropped.bin").SequenceEqual(binary), "reselecting batch after reconnect skips completed files and uploads remaining files");
 }

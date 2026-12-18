@@ -1,6 +1,8 @@
 using System.IO;
+using System.Net.Sockets;
 using Renci.SshNet;
 using Renci.SshNet.Common;
+using Renci.SshNet.Sftp;
 
 namespace Mist.Terminal;
 
@@ -18,6 +20,40 @@ internal sealed record BatchUploadResult(UploadFileResult[] Files)
 // Sequential uploads, independent of the window and renderer. Existing remote entries are never overwritten.
 internal static class BatchUpload
 {
+    private static bool ConnectionLost(Exception ex) => ex is SshConnectionException or SshOperationTimeoutException
+        or ObjectDisposedException or SocketException or TimeoutException
+        or SftpException { StatusCode: StatusCode.NoConnection or StatusCode.ConnectionLost };
+
+    internal static string DescribeError(Exception ex, bool disconnected = false)
+    {
+        if (ex is SshOperationTimeoutException or TimeoutException)
+            return "SFTP 操作超时，请检查连接后重试。";
+        if (disconnected || ConnectionLost(ex))
+            return "SFTP 连接已断开，请重新连接后重试。";
+        if (ex is SftpException remote)
+        {
+            bool Contains(string text) => remote.Message.Contains(text, StringComparison.OrdinalIgnoreCase);
+            if (Contains("read-only file system")) return "远程文件系统只读，请更换目录。";
+            if (Contains("quota exceeded")) return "远程存储配额已用尽，请释放空间。";
+            if (Contains("no space left") || Contains("disk full")) return "远程磁盘空间不足，请释放空间。";
+            if (remote.StatusCode == StatusCode.PermissionDenied || Contains("permission denied"))
+                return "没有远程目录的操作权限，请检查写入权限或更换目录。";
+            if (remote.StatusCode == StatusCode.NoSuchFile)
+                return "远程目录或临时文件不存在，请刷新目录后重试。";
+            if (remote.StatusCode == StatusCode.OperationUnsupported) return "服务器不支持此上传操作。";
+            if (string.IsNullOrWhiteSpace(remote.Message) || remote.Message.Equals("Failure", StringComparison.OrdinalIgnoreCase))
+                return "服务器未说明失败原因，请检查目录权限和可用空间。";
+            return "服务器返回错误：" + remote.Message;
+        }
+        return ex switch
+        {
+            FileNotFoundException or DirectoryNotFoundException => "本地文件不存在或已被移动，请重新选择。",
+            UnauthorizedAccessException => "无法读取本地文件，请检查读取权限。",
+            IOException io when (io.HResult & 0xffff) is 32 or 33 => "本地文件被占用，请关闭占用它的程序后重试。",
+            _ => ex.Message
+        };
+    }
+
     public static BatchUploadResult Run(SftpClient client, IReadOnlyList<string> files, string directory,
         Action<UploadProgress> progress, CancellationToken cancellation = default)
     {
@@ -66,10 +102,11 @@ internal static class BatchUpload
             {
                 results.Add(new(name, "pending", "上传已取消"));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SshException or ObjectDisposedException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SshException || ConnectionLost(ex))
             {
-                results.Add(new(name, "failed", ex.Message));
-                if (!client.IsConnected || ex is SshConnectionException or SshOperationTimeoutException or ObjectDisposedException)
+                bool disconnected = !client.IsConnected;
+                results.Add(new(name, "failed", DescribeError(ex, disconnected)));
+                if (disconnected || ConnectionLost(ex))
                 {
                     for (i++; i < files.Count; i++) results.Add(new(Path.GetFileName(files[i]), "pending", "连接中断，尚未上传"));
                     break;

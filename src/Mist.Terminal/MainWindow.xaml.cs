@@ -84,6 +84,7 @@ public partial class MainWindow : Window
     private async void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         string request = "";
+        bool uploading = false;
         try
         {
             if (!e.Source.StartsWith("https://terminal.local/", StringComparison.Ordinal)) return;
@@ -91,15 +92,17 @@ public partial class MainWindow : Window
             var p = document.RootElement.Clone();
             request = S(p, "request");
             var action = S(p, "action");
-            var result = action == "sftp" && S(p,"op") == "upload" && p.TryGetProperty("dropped",out var dropped) && dropped.ValueKind == JsonValueKind.True
+            uploading = action == "sftp" && S(p,"op") == "upload";
+            var result = uploading && p.TryGetProperty("dropped",out var dropped) && dropped.ValueKind == JsonValueKind.True
                 ? await FileOperation(S(p,"id"), p, e.AdditionalObjects.Cast<CoreWebView2File>().Select(f => f.Path).ToArray())
                 : await Handle(action, p);
             if (request.Length > 0) Send(new { request, ok = true, result });
         }
         catch (Exception ex)
         {
-            if (request.Length > 0) Send(new { request, ok = false, error = ex.Message });
-            else Send(new { type = "error", error = ex.Message });
+            string error = uploading ? BatchUpload.DescribeError(ex) : ex.Message;
+            if (request.Length > 0) Send(new { request, ok = false, error });
+            else Send(new { type = "error", error });
         }
     }
     private async Task<object?> Handle(string action, JsonElement p)
